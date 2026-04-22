@@ -1,6 +1,6 @@
-# A股板块情绪监控 + 龙头股分析 + 智能操作建议
+# LSS - A股龙头策略系统
 
-基于 Python 的 A 股量化盯盘系统，实现板块情绪监控、市场主线识别、龙头股分析和短线操作建议。
+A股板块情绪监控 + 市场主线识别 + 龙头股分析 + 智能操作建议，基于 Python 的实盘量化盯盘系统。
 
 ## 功能概览
 
@@ -16,13 +16,14 @@
 
 ```
 LSS/
-├── data_fetch.py      # 数据抓取（AKShare + Tushare 双源）
-├── emotion.py         # 情绪计算（温度/赚钱效应/风险/周期）
-├── main_thread.py     # 主线识别（板块评分/主线分类/持续性）
-├── leader.py          # 龙头分析（龙头类型/封单强度/阶段判断）
-├── suggest.py         # 操作建议（仓位/策略/风险/关注标的）
-├── backtest.py        # 回测模块（模拟回测 + 涨停池历史回测）
-├── main.py            # 主程序入口（彩色看板 + 4种运行模式）
+├── data_fetch.py           # 数据抓取（AKShare + Tushare 双源）
+├── emotion.py              # 情绪计算（温度/赚钱效应/风险/周期）
+├── main_thread.py          # 主线识别（板块评分/主线分类/持续性）
+├── leader.py               # 龙头分析（龙头类型/封单强度/阶段判断）
+├── suggest.py              # 操作建议（仓位/策略/风险/关注标的）
+├── backtest.py             # 回测模块（模拟回测 + 涨停池历史回测）
+├── main.py                 # 主程序入口（彩色看板 + 4种运行模式）
+├── Leading-Stock-Strategy.md  # 原始需求文档
 └── README.md
 ```
 
@@ -78,14 +79,14 @@ python3 main.py quickbacktest \
 
 | 数据 | 接口 | 来源 | 状态 |
 |------|------|------|------|
-| 涨停池 | `stock_zt_pool_em` | 东方财富 | ✅ 可用 |
-| 跌停池 | `stock_zt_pool_dtgc_em` | 东方财富 | ✅ 可用 |
-| 连板池 | `stock_zt_pool_strong_em` | 东方财富 | ✅ 可用 |
-| 炸板池 | `stock_zt_pool_zbgc_em` | 东方财富 | ✅ 可用 |
-| 次新涨停 | `stock_zt_pool_sub_new_em` | 东方财富 | ✅ 可用 |
-| 昨日涨停 | `stock_zt_pool_previous_em` | 东方财富 | ✅ 可用 |
-| 大盘指数 | `stock_zh_index_spot_sina` | 新浪 | ✅ 可用 |
-| 全市场行情 | `stock_zh_a_spot` | 新浪 | ✅ 可用（约16秒） |
+| 涨停池 | `stock_zt_pool_em` | 东方财富 | 可用 |
+| 跌停池 | `stock_zt_pool_dtgc_em` | 东方财富 | 可用 |
+| 连板池 | `stock_zt_pool_strong_em` | 东方财富 | 可用 |
+| 炸板池 | `stock_zt_pool_zbgc_em` | 东方财富 | 可用 |
+| 次新涨停 | `stock_zt_pool_sub_new_em` | 东方财富 | 可用 |
+| 昨日涨停 | `stock_zt_pool_previous_em` | 东方财富 | 可用 |
+| 大盘指数 | `stock_zh_index_spot_sina` | 新浪 | 可用 |
+| 全市场行情 | `stock_zh_a_spot` | 新浪 | 可用（约16秒） |
 
 板块数据说明：因东方财富行业/概念板块实时接口不稳定，当前从涨停池 `所属行业` 字段推导板块热度排名。
 
