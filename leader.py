@@ -13,39 +13,29 @@ from typing import Dict, List, Optional
 # 龙头属性计算
 # ============================================================
 
-def calc_seal_strength(row: pd.Series) -> float:
+def calc_seal_strength_vectorized(df: pd.DataFrame) -> pd.Series:
     """
-    计算封单强度 (0~100)
+    向量化计算封单强度 (0~100)
     综合封板资金、炸板次数、封板时间
     """
-    score = 50.0  # 基础分
+    # 封板资金得分: > 5亿满分, < 5000万低分
+    seal_money = pd.to_numeric(df.get('封板资金', 0), errors='coerce').fillna(0)
+    seal_money_score = (seal_money / 5e8 * 30).clip(0, 30)
 
-    # 封板资金
-    seal_money = row.get('封板资金', 0)
-    try:
-        seal_money = float(seal_money)
-    except (ValueError, TypeError):
-        seal_money = 0
-    # 封板资金 > 5亿 = 满分, < 5000万 = 低分
-    seal_money_score = min(30, max(0, seal_money / 5e8 * 30))
-    score += seal_money_score
+    # 炸板次数得分
+    zb_times = pd.to_numeric(df.get('炸板次数', 0), errors='coerce').fillna(0).astype(int)
+    zb_score = pd.Series(20, index=df.index)
+    zb_score = zb_score.where(zb_times == 0, 10)  # 1次→10分
+    zb_score = zb_score.where(zb_times <= 1, 0)    # 2次→0分
+    zb_score = zb_score.where(zb_times <= 2, -10)  # 3次+→-10分
 
-    # 炸板次数: 0次+20分, 1次+10分, 2次+0分, 3次以上-10分
-    zb_times = row.get('炸板次数', 0)
-    try:
-        zb_times = int(zb_times)
-    except (ValueError, TypeError):
-        zb_times = 0
-    if zb_times == 0:
-        score += 20
-    elif zb_times == 1:
-        score += 10
-    elif zb_times == 2:
-        score += 0
-    else:
-        score -= 10
+    total = 50.0 + seal_money_score + zb_score
+    return total.clip(0, 100).round(1)
 
-    return round(min(100, max(0, score)), 1)
+
+def calc_seal_strength(row: pd.Series) -> float:
+    """逐行封单强度（兼容旧接口）"""
+    return float(calc_seal_strength_vectorized(pd.DataFrame([row])).iloc[0])
 
 
 def calc_leader_stage(board_height: int, seal_strength: float,
@@ -97,7 +87,7 @@ def identify_leaders(zt_df: Optional[pd.DataFrame],
                      zt_strong_df: Optional[pd.DataFrame] = None,
                      top_n: int = 15) -> List[Dict]:
     """
-    从涨停池数据中识别各类龙头
+    从涨停池数据中识别各类龙头（向量化版本）
 
     返回龙头列表，每个龙头包含:
     - 名称, 代码, 连板高度, 龙位类型, 封单强度, 换手率, 所属概念, 龙头阶段
@@ -116,95 +106,83 @@ def identify_leaders(zt_df: Optional[pd.DataFrame],
     # 按连板数排序
     df = df.sort_values('连板数', ascending=False).reset_index(drop=True)
 
-    max_height = df['连板数'].max() if len(df) > 0 else 1
+    # 向量化计算封单强度
+    df['封单强度'] = calc_seal_strength_vectorized(df)
 
-    leaders = []
-    for idx, row in df.iterrows():
-        name = str(row.get('名称', ''))
-        code = str(row.get('代码', ''))
-        board_height = int(row.get('连板数', 1))
-        sector = str(row.get('所属行业', ''))
-        zb_times = int(row.get('炸板次数', 0)) if '炸板次数' in df.columns else 0
+    # 向量化识别龙位类型
+    df['龙位'] = identify_leader_types_vectorized(df)
 
-        # 计算封单强度
-        seal_str = calc_seal_strength(row)
+    # 龙头阶段（逻辑复杂，逐行计算，行数少不影响性能）
+    zb_times_col = pd.to_numeric(df.get('炸板次数', 0), errors='coerce').fillna(0).astype(int)
+    df['龙头阶段'] = [
+        calc_leader_stage(int(row['连板数']), float(row['封单强度']), int(zb_times_col.iloc[i]))
+        for i, row in df.iterrows()
+    ]
 
-        # 计算龙头阶段
-        stage = calc_leader_stage(board_height, seal_str, zb_times)
+    # 换手率
+    df['换手率'] = pd.to_numeric(df.get('换手率', 0), errors='coerce').fillna(0)
 
-        # 识别龙位类型
-        leader_type = identify_leader_type(
-            board_height, max_height, idx, len(df), seal_str
-        )
+    # 取 top_n
+    df = df.head(top_n)
 
-        # 换手率
-        turnover = row.get('换手率', 0)
-        try:
-            turnover = float(turnover)
-        except (ValueError, TypeError):
-            turnover = 0
+    # 输出为字典列表
+    leaders = df[['名称', '代码', '连板数', '龙位', '封单强度', '换手率',
+                   '所属行业', '龙头阶段']].rename(columns={
+        '连板数': '连板高度',
+        '所属行业': '所属概念',
+    }).to_dict('records')
 
-        leaders.append({
-            '名称': name,
-            '代码': code,
-            '连板高度': board_height,
-            '龙位': leader_type,
-            '封单强度': seal_str,
-            '换手率': turnover,
-            '所属概念': sector,
-            '龙头阶段': stage,
-            '炸板次数': zb_times,
-        })
-
-        if len(leaders) >= top_n:
-            break
+    # 补充炸板次数
+    for i, leader in enumerate(leaders):
+        idx = df.index[i]
+        leader['炸板次数'] = int(zb_times_col.loc[idx])
 
     return leaders
+
+
+def identify_leader_types_vectorized(df: pd.DataFrame) -> pd.Series:
+    """
+    向量化识别龙头类型: 总龙头/空间龙/板块龙/先锋龙/补涨龙/中位股
+    """
+    board = df['连板数']
+    max_height = board.max()
+    seal = df['封单强度']
+    rank_idx = df.index.astype(int)  # 已按连板数排序，index即为排名
+
+    result = pd.Series('中位股', index=df.index)
+
+    # 总龙头: 排名第1 + 连板最高 + 封单>=60
+    mask_zong = (rank_idx == df.index[0]) & (board == max_height) & (seal >= 60)
+    result = result.where(~mask_zong, '总龙头')
+
+    # 空间龙: 连板最高但非总龙头, 或连板>=4
+    mask_kongjian = (~mask_zong) & ((board == max_height) | (board >= 4))
+    result = result.where(~mask_kongjian, '空间龙')
+
+    # 先锋龙: 连板2~3且封单>=70（排除已被标记的）
+    mask_xianfeng = (result == '中位股') & (board.isin([2, 3])) & (seal >= 70)
+    result = result.where(~mask_xianfeng, '先锋龙')
+
+    # 补涨龙: 连板2~3且封单<70（排除已被标记的）
+    mask_buzhang = (result == '中位股') & (board.isin([2, 3]))
+    result = result.where(~mask_buzhang, '补涨龙')
+
+    # 连板1且封单>=70: 先锋龙
+    mask_xianfeng_1 = (result == '中位股') & (board == 1) & (seal >= 70)
+    result = result.where(~mask_xianfeng_1, '先锋龙')
+
+    return result
 
 
 def identify_leader_type(board_height: int, max_height: int,
                          rank_idx: int, total_count: int,
                          seal_strength: float) -> str:
-    """
-    识别龙头类型: 总龙头/空间龙/板块龙/先锋龙/补涨龙/中位股
-
-    规则:
-    - 总龙头: 连板最高且封单最强 (排名第1)
-    - 空间龙: 连板最高但封单不是最强
-    - 板块龙: 连板高度>=3, 某板块内最高
-    - 先锋龙: 连板2~3, 封单极强(>80), 最早封板
-    - 补涨龙: 连板高度在2~3之间, 主线后排启动
-    - 中位股: 连板2, 封单一般
-    """
-    # 总龙头
-    if rank_idx == 0 and board_height == max_height and seal_strength >= 60:
-        return "总龙头"
-
-    # 空间龙
-    if board_height == max_height and rank_idx > 0:
-        return "空间龙"
-
-    # 连板高度>=4的，如果不是总龙头就是空间龙
-    if board_height >= 4:
-        return "空间龙"
-
-    # 连板3的
-    if board_height == 3:
-        if seal_strength >= 70:
-            return "先锋龙"
-        else:
-            return "补涨龙"
-
-    # 连板2
-    if board_height == 2:
-        if seal_strength >= 70:
-            return "先锋龙"
-        return "补涨龙"
-
-    # 连板1
-    if seal_strength >= 70:
-        return "先锋龙"
-    return "中位股"
+    """逐行龙头类型（兼容旧接口）"""
+    mini_df = pd.DataFrame({
+        '连板数': [board_height],
+        '封单强度': [seal_strength],
+    }, index=[rank_idx])
+    return str(identify_leader_types_vectorized(mini_df).iloc[0])
 
 
 # ============================================================

@@ -2,7 +2,10 @@
 main_thread.py - 市场主线识别模块
 按涨幅、涨停数、连板高度、资金强度、持续性排序
 自动识别当前主线、支线、轮动补涨板块
-板块数据来源：从涨停池推导（data_fetch.derive_sector_from_zt）
+
+板块数据来源:
+  1. 新浪实时概念板块（主源，包含涨跌幅/成交额/领涨股）
+  2. 涨停池推导（备选，补充涨停数/连板高度）
 """
 
 import pandas as pd
@@ -14,62 +17,27 @@ from typing import Dict, List, Optional
 # 板块评分计算（适配涨停池推导的板块数据）
 # ============================================================
 
-def calc_sector_score(sector_row: pd.Series) -> float:
+def calc_sector_scores_vectorized(df: pd.DataFrame) -> pd.Series:
     """
-    计算板块强度评分 (0~100)
-
-    适配 derive_sector_from_zt 输出的列:
-    - 板块名称, 涨停数, 平均涨幅, 连板高度, 强度评分(原始), 类型
+    向量化计算板块强度评分 (0~100)
 
     综合考虑:
-    - 涨停数量 (权重40%) - 最核心指标
-    - 平均涨幅 (权重25%)
-    - 连板高度 (权重25%)
-    - 原始评分 (权重10%)
+    - 涨跌幅 (权重35%) - 板块当日整体涨幅
+    - 成交额 (权重20%) - 资金参与度
+    - 涨停数量 (权重25%) - 最核心指标
+    - 连板高度 (权重20%) - 持续性指标
     """
-    score = 0.0
+    pct = pd.to_numeric(df.get('涨跌幅', 0), errors='coerce').fillna(0)
+    amt = pd.to_numeric(df.get('成交额', 0), errors='coerce').fillna(0)
+    zt = pd.to_numeric(df.get('涨停数', 0), errors='coerce').fillna(0)
+    board = pd.to_numeric(df.get('连板高度', 0), errors='coerce').fillna(0)
 
-    # 1. 涨停数量 (40%)
-    zt_count = sector_row.get('涨停数', 0)
-    try:
-        zt_count = float(zt_count)
-    except (ValueError, TypeError):
-        zt_count = 0
-    # 1只=10分, 5只=50分, 10只+=100分
-    zt_score = min(100, zt_count * 10)
-    score += zt_score * 0.40
+    pct_s = ((pct + 5) / 10 * 100).clip(0, 100)
+    amt_s = (amt / 5e10 * 100).clip(0, 100)
+    zt_s = (zt * 10).clip(upper=100)
+    board_s = (board * 20).clip(upper=100)
 
-    # 2. 平均涨幅 (25%)
-    avg_pct = sector_row.get('平均涨幅', 0)
-    try:
-        avg_pct = float(avg_pct)
-    except (ValueError, TypeError):
-        avg_pct = 0
-    # 涨幅 0~10% -> 0~100
-    pct_score = min(100, max(0, avg_pct / 10 * 100))
-    score += pct_score * 0.25
-
-    # 3. 连板高度 (25%)
-    board_height = sector_row.get('连板高度', 0)
-    try:
-        board_height = float(board_height)
-    except (ValueError, TypeError):
-        board_height = 0
-    # 1板=20分, 3板=60分, 5板+=100分
-    board_score = min(100, board_height * 20)
-    score += board_score * 0.25
-
-    # 4. 原始评分 (10%)
-    raw_score = sector_row.get('强度评分', 0)
-    try:
-        raw_score = float(raw_score)
-    except (ValueError, TypeError):
-        raw_score = 0
-    # 归一化到0~100
-    raw_normalized = min(100, max(0, raw_score))
-    score += raw_normalized * 0.10
-
-    return round(score, 1)
+    return (pct_s * 0.35 + amt_s * 0.20 + zt_s * 0.25 + board_s * 0.20).round(1)
 
 
 # ============================================================
@@ -80,16 +48,17 @@ def rank_sectors(sector_df: Optional[pd.DataFrame], top_n: int = 10) -> pd.DataF
     """
     对板块进行综合评分排序，返回前N个板块
 
-    输入: derive_sector_from_zt() 的输出，已包含强度评分和类型
+    输入: build_sector_ranking() 的输出，已包含强度评分和类型
     这里重新计算综合评分并排序
     """
     if sector_df is None or sector_df.empty:
-        return pd.DataFrame(columns=['板块名称', '涨停数', '平均涨幅', '连板高度', '强度评分', '类型'])
+        return pd.DataFrame(columns=['板块名称', '涨跌幅', '成交额', '涨停数',
+                                      '连板高度', '领涨股名称', '强度评分', '类型'])
 
     df = sector_df.copy()
 
-    # 重新计算评分
-    df['强度评分'] = df.apply(calc_sector_score, axis=1)
+    # 向量化计算评分
+    df['强度评分'] = calc_sector_scores_vectorized(df)
 
     # 按评分排序
     df = df.sort_values('强度评分', ascending=False).reset_index(drop=True)

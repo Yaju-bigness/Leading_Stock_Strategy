@@ -2,6 +2,21 @@
 
 A股板块情绪监控 + 市场主线识别 + 龙头股分析 + 智能操作建议，基于 Python 的实盘量化盯盘系统。
 
+## 三层架构
+
+```
+┌─────────────────────────────────────────────────┐
+│  实时数据层 (AKShare + Sina HTTP)               │  ← 实盘监控
+│  涨停池 / 跌停池 / 炸板池 / 指数行情 / 板块行情   │
+├─────────────────────────────────────────────────┤
+│  历史数据层 (Tushare)                           │  ← 回测专用
+│  指数日K线 / 交易日历 / 涨停池历史                │
+├─────────────────────────────────────────────────┤
+│  策略分析层 (pandas + numpy)                    │  ← 向量化计算
+│  情绪计算 / 板块评分 / 龙头识别 / 操作建议        │
+└─────────────────────────────────────────────────┘
+```
+
 ## 功能概览
 
 | 模块 | 功能 |
@@ -16,12 +31,12 @@ A股板块情绪监控 + 市场主线识别 + 龙头股分析 + 智能操作建�
 
 ```
 LSS/
-├── data_fetch.py           # 数据抓取（AKShare + Tushare 双源）
-├── emotion.py              # 情绪计算（温度/赚钱效应/风险/周期）
-├── main_thread.py          # 主线识别（板块评分/主线分类/持续性）
-├── leader.py               # 龙头分析（龙头类型/封单强度/阶段判断）
-├── suggest.py              # 操作建议（仓位/策略/风险/关注标的）
-├── backtest.py             # 回测模块（模拟回测 + 涨停池历史回测）
+├── data_fetch.py           # 数据抓取（第一层: AKShare实时 + 第二层: Tushare历史）
+├── emotion.py              # 情绪计算（第三层: pandas+numpy向量化）
+├── main_thread.py          # 主线识别（第三层: 向量化板块评分）
+├── leader.py               # 龙头分析（第三层: 向量化龙头识别）
+├── suggest.py              # 操作建议（第三层: 标量逻辑）
+├── backtest.py             # 回测模块（Tushare真实K线 + 模拟回测）
 ├── main.py                 # 主程序入口（彩色看板 + 4种运行模式）
 ├── Leading-Stock-Strategy.md  # 原始需求文档
 └── README.md
@@ -32,13 +47,14 @@ LSS/
 ### 1. 安装依赖
 
 ```bash
-pip install akshare pandas numpy tushare
+pip install akshare pandas numpy tushare beautifulsoup4 lxml
 ```
 
 依赖说明：
-- `akshare` - 主数据源（涨停池、指数、全市场行情）
-- `pandas` / `numpy` - 数据处理
-- `tushare` - 辅助数据源（可选，个股实时行情/历史K线）
+- `akshare` - 实时数据源（涨停池、指数、全市场行情）
+- `pandas` / `numpy` - 向量化策略计算
+- `tushare` - 历史数据源（可选，用于回测的真实K线）
+- `beautifulsoup4` / `lxml` - 同花顺板块实时数据抓取
 
 ### 2. 运行
 
@@ -52,8 +68,8 @@ python3 main.py live -i 30
 # 快速模拟回测（无需网络，约1秒出结果）
 python3 main.py quickbacktest
 
-# 涨停池历史数据回测（需要网络，较慢）
-python3 main.py backtest -s 20260301 -e 20260417
+# 涨停池历史数据回测（需要Tushare Token，使用真实K线）
+python3 main.py backtest -s 20260301 -e 20260417 --token YOUR_TOKEN
 ```
 
 ### 3. 运行模式详解
@@ -63,7 +79,7 @@ python3 main.py backtest -s 20260301 -e 20260417
 | 实盘监控 | `python3 main.py live -i 30` | 定时刷新彩色看板，-i 指定秒数 |
 | 单次快照 | `python3 main.py snapshot` | 采集一次数据，显示看板后退出 |
 | 快速回测 | `python3 main.py quickbacktest` | 模拟情绪数据回测，无需网络 |
-| 历史回测 | `python3 main.py backtest` | 用真实涨停池历史数据回测 |
+| 历史回测 | `python3 main.py backtest` | 用Tushare真实涨停池+K线数据回测 |
 
 回测参数：
 ```bash
@@ -71,44 +87,70 @@ python3 main.py quickbacktest \
   --start 20240101 \    # 起始日期
   --end 20260331 \      # 结束日期
   --capital 200000      # 初始资金，默认100000
+
+python3 main.py backtest \
+  --start 20260301 \    # 起始日期
+  --end 20260417 \      # 结束日期
+  --token YOUR_TOKEN    # Tushare Token（必须）
 ```
 
 ## 数据源说明
 
-### AKShare（主数据源，免费无需注册）
+### 第一层：AKShare + Sina HTTP（实时数据，免费无需注册）
 
-| 数据 | 接口 | 来源 | 状态 |
+| 数据 | 接口 | 来源 | 层级 |
 |------|------|------|------|
-| 涨停池 | `stock_zt_pool_em` | 东方财富 | 可用 |
-| 跌停池 | `stock_zt_pool_dtgc_em` | 东方财富 | 可用 |
-| 连板池 | `stock_zt_pool_strong_em` | 东方财富 | 可用 |
-| 炸板池 | `stock_zt_pool_zbgc_em` | 东方财富 | 可用 |
-| 次新涨停 | `stock_zt_pool_sub_new_em` | 东方财富 | 可用 |
-| 昨日涨停 | `stock_zt_pool_previous_em` | 东方财富 | 可用 |
-| 大盘指数 | `stock_zh_index_spot_sina` | 新浪 | 可用 |
-| 全市场行情 | `stock_zh_a_spot` | 新浪 | 可用（约16秒） |
+| 涨停池 | `stock_zt_pool_em` | 东方财富 | 实时 |
+| 跌停池 | `stock_zt_pool_dtgc_em` | 东方财富 | 实时 |
+| 连板池 | `stock_zt_pool_strong_em` | 东方财富 | 实时 |
+| 炸板池 | `stock_zt_pool_zbgc_em` | 东方财富 | 实时 |
+| 次新涨停 | `stock_zt_pool_sub_new_em` | 东方财富 | 实时 |
+| 昨日涨停 | `stock_zt_pool_previous_em` | 东方财富 | 实时 |
+| 大盘指数 | `stock_zh_index_spot_sina` | 新浪 | 实时 |
+| 全市场行情 | `stock_zh_a_spot` | 新浪 | 实时 |
+| 概念板块实时行情 | `newFLJK.php?param=class` | 新浪 | 实时 |
+| 行业板块实时行情 | `newFLJK.php?param=industry` | 新浪 | 实时 |
+| 同花顺重点概念板块 | 同花顺概念详情页抓取 | 同花顺 | 实时 |
+| 同花顺重点行业板块 | 同花顺行业列表页解析 | 同花顺 | 实时 |
 
-板块数据说明：因东方财富行业/概念板块实时接口不稳定，当前从涨停池 `所属行业` 字段推导板块热度排名。
+板块排名策略：以同花顺概念板块+行业板块为主（20+20个重点板块实时数据），新浪概念板块数据补充领涨股信息，涨停池推导数据补充涨停数/连板高度，综合计算强度评分。
 
-### Tushare（辅助数据源，部分需注册）
+同花顺重点关注概念板块（看板"同花顺概念板块"专区）：
+共封装光学(CPO)、存储芯片、PCB概念、商业航天、液冷服务器、东数西算(算力)、算力租赁、铜缆高速连接、数据中心、人工智能、芯片概念、第三代半导体、光刻机、光刻胶、军工、军工信息化、电力物联网、绿色电力、储能、光伏概念
+
+同花顺重点关注行业板块（看板"同花顺行业板块"专区）：
+半导体、通信设备、消费电子、计算机设备、光学光电子、军工电子、电子化学品、电池、电网设备、元件、软件开发、IT服务、通信服务、小金属、汽车零部件、汽车整车、电力、其他电子、其他电源设备、自动化设备
+
+### 第二层：Tushare（历史数据，回测专用，部分需注册）
 
 | 数据 | 接口 | 需Token | 说明 |
 |------|------|---------|------|
-| 个股实时行情 | `get_realtime_quotes` | 否 | 可补充涨跌统计 |
-| 历史日K线 | `pro.daily` | 是 | 用于回测基准价格 |
+| 指数日K线 | `pro.index_daily` | 是 | 回测基准价格 |
+| 交易日历 | `pro.trade_cal` | 是 | 回测交易日列表 |
+| 涨停池历史 | `pro.limit_list` | 是(需积分) | 历史涨停数据，积分不足回退AKShare |
 
-设置 Tushare Token：
-```python
-from data_fetch import set_tushare_token
-set_tushare_token('your_token_here')
-```
-
-或通过环境变量：
+设置 Tushare Token（三种方式任选其一）：
 ```bash
-export TUSHARE_TOKEN=your_token_here
+# 方式1: 命令行参数（推荐）
+python3 main.py backtest --token YOUR_TOKEN
+
+# 方式2: 环境变量
+export TUSHARE_TOKEN=YOUR_TOKEN
+
+# 方式3: 代码中设置
+python3 -c "from data_fetch import init_tushare; init_tushare('YOUR_TOKEN')"
 ```
 
 Token 获取：注册 [Tushare](https://tushare.pro/) 后在个人主页获取。
+
+### 第三层：pandas + numpy（策略分析）
+
+| 模块 | 向量化内容 |
+|------|-----------|
+| emotion.py | 情绪温度/赚钱效应/风险等级 向量化计算 |
+| main_thread.py | 板块评分 `calc_sector_scores_vectorized(df)` 替代逐行apply |
+| leader.py | 封单强度 `calc_seal_strength_vectorized(df)` + 龙位识别 `identify_leader_types_vectorized(df)` 替代iterrows |
+| suggest.py | 纯标量逻辑（单次判断），无需向量化 |
 
 ## 核心算法说明
 
@@ -141,6 +183,15 @@ Token 获取：注册 [Tushare](https://tushare.pro/) 后在个人主页获取�
 | 补涨龙 | 连板2~3 + 封单一般 |
 | 中位股 | 连板1 + 封单弱 |
 
+### 板块评分权重
+
+| 维度 | 权重 | 说明 |
+|------|------|------|
+| 涨跌幅 | 35% | 板块当日整体涨幅（来自新浪实时数据） |
+| 成交额 | 20% | 资金参与度（来自新浪实时数据） |
+| 涨停数 | 25% | 核心指标（来自涨停池推导） |
+| 连板高度 | 20% | 持续性指标（来自涨停池推导） |
+
 ### 操作建议逻辑
 
 | 维度 | 依据 |
@@ -164,10 +215,10 @@ Token 获取：注册 [Tushare](https://tushare.pro/) 后在个人主页获取�
   │ 上涨: 3341 │ 下跌: 1815 │ 涨停: 75 │ 跌停: 6 │ 连板高度: 6
   └────────────────────────────────────────────────────┘
 
-  ┌─ 市场主线排名(涨停池推导) ───────────────────────────┐
-  排名   板块名称       涨停数  连板高  平均涨幅    强度  类型
-  1     航空装备       1      6      +10.01%   62.0  主线
-  2     纺织制造       2      3      +10.02%   57.5  支线
+  ┌─ 市场主线排名(新浪实时+涨停池) ──────────────────────────┐
+  排名   板块名称       涨跌幅  成交额(亿) 涨停数  连板高  强度  类型  领涨股
+  1     航空装备       +3.2%   156.3     1      6      78.5  主线  博云新材
+  2     纺织制造       +2.1%   89.2      2      3      65.2  支线  株冶集团
   └────────────────────────────────────────────────────┘
 
   ┌─ 龙头股列表 ────────────────────────────────────────┐
@@ -208,14 +259,24 @@ A: 非交易时间或当日收盘前，涨停池可能为空。程序会自动�
 A: 新浪全市场行情约需16秒，这是正常速度。如果不需要涨跌家数统计，可以注释掉 `fetch_all_stock_spot()` 调用。
 
 **Q: 如何使用 Tushare 历史数据回测？**
-A: 需要注册 Tushare 获取 Token，然后在代码中设置：
-```python
-from data_fetch import set_tushare_token
-set_tushare_token('your_token')
+A: 需要注册 Tushare 获取 Token，然后通过三种方式之一提供：
+```bash
+# 方式1: 命令行参数
+python3 main.py backtest --token YOUR_TOKEN
+
+# 方式2: 环境变量
+export TUSHARE_TOKEN=YOUR_TOKEN
+
+# 方式3: 代码设置
+from data_fetch import init_tushare
+init_tushare('YOUR_TOKEN')
 ```
 
-**Q: 板块排名为什么是从涨停池推导的？**
-A: 东方财富的行业/概念板块实时接口在网络受限环境下不稳定，涨停池数据更可靠。从涨停池的 `所属行业` 字段聚合统计，可准确反映当日板块热度。
+**Q: 板块排名数据来源是什么？**
+A: 板块排名使用新浪HTTP接口的实时概念板块数据（涨跌幅/成交额/领涨股），并合并涨停池推导的涨停数和连板高度，综合计算强度评分。如果新浪接口不可用，自动回退到涨停池推导模式。
+
+**Q: 快速回测和历史回测有什么区别？**
+A: 快速回测（quickbacktest）使用模拟情绪和价格数据，无需网络，结果仅供参考。历史回测（backtest）使用 Tushare 真实指数K线和涨停池历史数据，结果更具参考价值，但需要 Tushare Token。
 
 ## 免责声明
 
